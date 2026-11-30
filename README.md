@@ -34,7 +34,7 @@ Steam 商店页是否渲染 Deck 兼容区块取决于账号商店地区 / 客�
 
 **本插件仅支持 Steam 客户端内置浏览器，没有 Chrome / Edge 侧载、Millennium / Extendium 等其他安装方式。请严格按以下步骤操作：**
 
-1. 到 [Releases](https://github.com/jmac1990cn/steam-info-panel/releases) 下载最新的 `.crx` 文件（例如 `steam-info-panel-1.1.9-pre.crx`）。
+1. 到 [Releases](https://github.com/jmac1990cn/steam-info-panel/releases) 下载最新的 `.crx` 文件（例如 `steam-info-panel-1.1.9.crx`）。
 2. 在 **Steam 客户端**中选择任一链接，**按住 `Ctrl` 再右键**，在菜单中选择 **「在新选项卡中打开」**（Open in New Tab）。
 3. 在新打开的选项卡地址栏中输入 `chrome://extensions` 并回车，打开 **Steam 客户端浏览器**的扩展管理页面。
 4. 将下载好的 `.crx` 文件**拖入**该扩展管理页面，按提示确认，即完成安装。

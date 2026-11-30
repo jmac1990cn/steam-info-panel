@@ -89,7 +89,7 @@ jobs:
           name: Steam 游戏速查面板 v${{ steps.meta.outputs.version }}
           prerelease: ${{ contains(steps.meta.outputs.version, 'beta') || contains(steps.meta.outputs.version, 'alpha') || contains(steps.meta.outputs.version, 'rc') || contains(steps.meta.outputs.version, 'pre') }}
           body: |
-            ## Steam 游戏速查面板 v${{ steps.meta.outputs.version }}（预发布版）
+            ## Steam 游戏速查面板 v${{ steps.meta.outputs.version }}
 
             ### 本次更新
             - **功能 7 改为 Steam Deck 兼容性**：只显示「已验证 / 可玩 / 不支持」，不再点击「了解更多」，
