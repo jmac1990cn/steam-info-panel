@@ -813,26 +813,30 @@
     fromCache: false, closeWay: "", noFpsReason: null, elapsed: 0,
   };
 
-  // 找「了解更多」按钮：优先取 Steam Deck 兼容性区块内的，其次全页第一个
+  // 找「了解更多」按钮：只在 Steam Deck 兼容性区块内找，并排除真实导航链接。
+  // 【v1.1.8-pre】此前全页兜底会误点 Steam 评测筛选面板里的说明链接：
+  //   <a href=".../news/app/593110/view/4326355263805583415">Learn More</a>
+  // 程序化 click 该 <a> 会让商店页直接跳转。现在无 Deck 区块就宁可不点。
   function findLearnMoreBtn() {
+    const ROOT =
+      ".steamdeck_compat, #steamDeckCompat, [class*='deck_compat'], [class*='DeckCompat'], " +
+      ".deck_verdict, #deckCompatSection, .game_area_deck_compat";
+    const roots = Array.from(document.querySelectorAll(ROOT));
+    if (!roots.length) return null; // 没有 Deck 区块：不点任何「了解更多」
     const SEL = "a, button, [role='button'], [class*='btn'], [class*='Btn'], [class*='button']";
-    const nodes = Array.from(document.querySelectorAll(SEL));
     const hit = (t) => /了解更多|Learn\s*More|更多資訊|更多详情|Mehr\s*erfahren|Voir\s*plus/i.test(t || "");
-    const scored = [];
-    for (const el of nodes) {
-      if (el.closest && el.closest("#" + PANEL_ID)) continue; // 排除扩展自己的按钮
-      const t = (el.textContent || "").trim();
-      if (!t || t.length > 30 || !hit(t)) continue;
-      // 靠近 Deck 兼容性区块的加分
-      let score = 0, p = el;
-      for (let i = 0; i < 6 && p; i++, p = p.parentElement) {
-        const sig = (p.className || "") + " " + (p.id || "") + " " + (p.getAttribute("data-featuretarget") || "");
-        if (/deck|compat|steamdeck/i.test(sig)) { score = 10 - i; break; }
+    for (const root of roots) {
+      if (root.closest && root.closest("#" + PANEL_ID)) continue;
+      for (const el of root.querySelectorAll(SEL)) {
+        if (el.closest && el.closest("#" + PANEL_ID)) continue; // 排除扩展自己的按钮
+        // 带真实 href 的 <a> 是导航链接，程序化 click 会触发跳转，绝不点。
+        const href = el.getAttribute && el.getAttribute("href");
+        if (href && !/^(#|javascript:)/i.test(href.trim())) continue;
+        const t = (el.textContent || "").trim();
+        if (t && t.length <= 30 && hit(t)) return el;
       }
-      scored.push({ el, t, score });
     }
-    scored.sort((a, b) => b.score - a.score);
-    return scored.length ? scored[0].el : null;
+    return null;
   }
 
   // 判断弹窗是否已渲染出帧率数字（含 iframe 内文本）

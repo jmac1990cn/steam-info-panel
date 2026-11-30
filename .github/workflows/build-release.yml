@@ -87,21 +87,18 @@ jobs:
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: Steam 游戏速查面板 v${{ steps.meta.outputs.version }}
-          prerelease: ${{ contains(steps.meta.outputs.version, 'beta') || contains(steps.meta.outputs.version, 'alpha') || contains(steps.meta.outputs.version, 'rc') }}
+          prerelease: ${{ contains(steps.meta.outputs.version, 'beta') || contains(steps.meta.outputs.version, 'alpha') || contains(steps.meta.outputs.version, 'rc') || contains(steps.meta.outputs.version, 'pre') }}
           body: |
-            ## Steam 游戏速查面板 v${{ steps.meta.outputs.version }}（正式版）
+            ## Steam 游戏速查面板 v${{ steps.meta.outputs.version }}（预发布版）
 
             ### 本次更新
-            - **功能 7 弹窗体验修复**：此前「Steam Deck 不支持」和「帧率样本仍在统计」两类游戏，
-              自动打开的「了解更多」弹窗要等满 9 秒超时才关闭；有帧率的游戏反而几百毫秒就拿到数字。
-              现在只取弹窗容器内文本：明确写出不支持 / 统计中的状态文案连续两轮命中，
-              或报告主体渲染完且文本稳定仍无数字，就立即关窗（典型 0.5–1.5 秒，兜底超时从 9s 缩到 5s）。
-            - **无帧率结论缓存 6 小时**：面板明确显示「不支持」或「统计中」，期间再访问该游戏不再弹窗；
-              点「重新检测」可立即复查。有帧率数值仍缓存 24 小时。
-            - **手动回填更可靠**：用户手动点开弹窗读到帧率会自动回填并刷新缓存、清掉负结论；
-              修复手动按钮在无帧率时可能把结果当成 FPS 回填的问题。
-            - 未锁定弹窗容器时（Steam 改版）放长渲染宽限，避免把慢渲染的有帧率页面误判为无帧率。
-            - 其余功能不变：史低价格统一走 ITAD（v1.1.6 起已移除 CheapShark），Epic 免费速查沿用 ITAD 赠送记录。
+            - **修复商店页误跳转**：功能 7 此前会在全页范围寻找并自动点击「了解更多 / Learn More」，
+              部分账号因此点到 Steam 评测筛选面板里的说明链接
+              （`news/app/593110/view/4326355263805583415`），打开游戏页后被带到评测价值系统公告。
+              现在候选只限定在 Steam Deck 兼容性区块内，并排除带真实 `href` 的 `<a>`；
+              没有 Deck 区块时不再全页兜底点击，宁可不读帧率也不误跳。
+            - 其余功能不变：史低价格统一走 ITAD，Epic 免费速查沿用 ITAD 赠送记录，
+              Deck 帧率仍从「了解更多」弹窗读取并缓存。
 
             ### 安装方式
             - **CRX（固定扩展 ID，推荐用于覆盖更新）**：下载 `steam-info-panel-${{ steps.meta.outputs.version }}.crx` 拖入浏览器扩展页；扩展 ID 与旧版相同，会自动覆盖更新。
