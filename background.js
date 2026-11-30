@@ -22,9 +22,6 @@ const TTL = {
   epic: 24 * 3600 * 1000,
   epicFail: 10 * 60 * 1000,
   deck: 24 * 3600 * 1000,
-  // 【v1.1.7】已确认「弹窗内无帧率」的负结论只缓存 6h：样本可能随后补齐，
-  // 缓存太久会一直显示「统计中」。有帧率的正结论仍缓存 24h。
-  deckNoFps: 6 * 3600 * 1000,
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1057,65 +1054,22 @@ async function getEpicGiveaways(appid) {
 }
 
 /* ===========================================================
- * 7. Steam Deck 上的可用帧数（Valve 2026-11-10 上线的新功能）
- * 数据源分工：
- *   - 兼容性结论（已验证/可玩/不支持）→ ajaxgetdeckappcompatibilityreport 的 resolved_category（1/2/3）
- *   - 平均帧率数值 → 商店页「Steam Deck 兼容性 → 了解更多」弹窗里 Steam 官方渲染的
- *     「玩家在 Steam Deck LCD 上玩此游戏时，平均帧率为 48 FPS」，由 content.js 打开弹窗读取
- * 【重要】接口 frame_resolved_* 中的 frame = Valve 新硬件「Steam Frame」，不是帧率；
- *        该接口实测不含任何 FPS 数值，绝不可用于帧率判定。
- * 说明：数据来自开启匿名帧率上报的 Deck 玩家；样本未达最低阈值时 Steam 不展示数值。
+ * 7. Steam Deck 兼容性（v1.1.9：只显示结论，不读帧率、不点弹窗）
+ * 数据源：ajaxgetdeckappcompatibilityreport 的 resolved_category
+ *   1=不支持 2=可玩 3=已验证 0=未评级；该接口在 CN/US/TR/DE 下结论一致。
+ * 【重要】frame_resolved_* 中的 frame 指 Valve 新硬件「Steam Frame」，不是帧率，
+ *        与本项无关；平均帧率只在「了解更多」弹窗里，本版本刻意不再读取。
  * =========================================================== */
 async function getDeckReport(appid) {
   const url = `https://store.steampowered.com/saleaction/ajaxgetdeckappcompatibilityreport?nAppID=${appid}&l=schinese`;
   return await http(url, { json: true, timeout: 12000 });
 }
 
-// 尽力从接口返回里抽取一个帧率数值（frame_resolved_items 内部结构不公开，仅作兜底）
-function extractApiFps(res) {
-  try {
-    const hay = JSON.stringify(res || {});
-    // ① 全量扫描：帧率相关字段名 + 数值（容忍 fps/framerate/frame_rate/average/avg/frames/perf 等命名）
-    const nameRe = /"(?:fps|framerate|frame_rate|frameRate|average|avg|frames|perf|performance)"\s*:\s*(\d{1,4}(?:\.\d+)?)/gi;
-    let m;
-    while ((m = nameRe.exec(hay))) {
-      const v = Number(m[1]);
-      if (v >= 10 && v <= 240) return v;
-    }
-    // ② 字符串里直接带「数字 FPS」
-    const m2 = hay.match(/(\d{1,4}(?:\.\d+)?)\s*FPS/i);
-    if (m2) { const v = Number(m2[1]); if (v >= 10 && v <= 240) return v; }
-    // ③ 兜底：任何 10–240 的数值字段，名字像帧率
-    const items = (res && (res.frame_resolved_items || res.frameResolvedItems)) || [];
-    const arr = Array.isArray(items) ? items : [items];
-    for (const it of arr) {
-      if (!it || typeof it !== "object") continue;
-      for (const k of Object.keys(it)) {
-        if (/fps|frame|framerate|perf|average/i.test(k)) {
-          const v = it[k];
-          if (typeof v === "number" && v >= 10 && v <= 240) return v;
-        }
-      }
-    }
-  } catch (e) {}
-  return null;
-}
-
 const DECK_CAT = { 3: "已验证", 2: "可玩", 1: "不支持", 0: "未评级" };
 
-/* 【v1.1.5 重要更正】
- * frame_resolved_category / frame_resolved_items 里的 "frame" 指的是 Valve 新硬件
- * 「Steam Frame」（与 Steam Deck / SteamOS / Steam Machine 并列的第四类设备），
- * 不是「帧率」。这个接口只返回四类设备的兼容性结论（loc_token 说明项），
- * 实测过：返回体里根本没有任何 FPS 数值。
- * 因此这里绝不再用它推断帧率，也不再把 UnsupportedAntiCheatConfiguration 之类
- * 说明项误读成「该游戏没有帧率」——那与 Deck 帧率完全无关。
- * 真正的平均帧率由 content.js 打开商店页「了解更多」弹窗后，从 Steam 官方
- * 渲染的文本（「平均帧率为 48 FPS」）里读取，随 dom.fps 传进来。
- */
-
 async function getDeck(appid, dom) {
-  const key = "deck:" + appid;
+  // v1.1.9 换成新 key，避免复用旧版含帧率字段的缓存对象
+  const key = "deck2:" + appid;
   const hit = await cacheGet(key);
   if (hit) return hit;
 
@@ -1123,35 +1077,13 @@ async function getDeck(appid, dom) {
     category: null, // 1=不支持 2=可玩 3=已验证 0=未评级
     categoryText: null,
     tested: false,
-    frameAvailable: false, // 兼容旧字段：等价于 fps != null
-    fps: null,
-    fpsText: null,
-    updated: null,
-    hasHistogram: false,
-    fromApi: false,
-    noFpsReason: null, // v1.1.7：unsupported / collecting，来自「了解更多」弹窗早退结论
-    noFpsAt: null,
-    source: null,
-    note: null,
+    domVerdict: null,
+    source: "Steam Deck 兼容性报告（resolved_category）",
     errors: [],
   };
 
-  // ① 商店页 DOM 抓取（最忠实于页面显示的平均帧率）
-  if (dom && dom.found) {
-    if (dom.fps != null) {
-      out.fps = dom.fps;
-      out.fpsText = dom.fpsText;
-    }
-    if (dom.updated) out.updated = dom.updated;
-    out.hasHistogram = !!dom.hasHistogram;
-    if (dom.verdict) out.domVerdict = dom.verdict;
-  }
-  if (dom && dom.noFpsReason) {
-    out.noFpsReason = dom.noFpsReason;
-    out.noFpsAt = Date.now();
-  }
+  if (dom && dom.verdict) out.domVerdict = dom.verdict;
 
-  // ② 接口：结构化结论 + 帧率可用性
   try {
     const j = await getDeckReport(appid);
     const res = (j && j.results) || null;
@@ -1160,11 +1092,6 @@ async function getDeck(appid, dom) {
       out.tested = cat != null && cat !== 0;
       out.category = cat;
       out.categoryText = DECK_CAT[cat] || null;
-      // frame_resolved_* 只作为「Steam Frame 设备兼容性」诊断展示，不参与帧率判定
-      out.source = "Steam Deck 兼容性报告（设备结论） + 商店页「了解更多」弹窗（平均帧率）";
-      // 正式版移除调试诊断：frame_resolved_* 是 Steam Frame 设备兼容性，不参与帧率判定
-      // 帧率数值只认 content.js 从弹窗里读到的；接口不再提供任何 FPS 兜底
-      out.frameAvailable = out.fps != null;
     } else {
       out.errors.push("Steam Deck 兼容性接口未返回数据");
     }
@@ -1172,21 +1099,10 @@ async function getDeck(appid, dom) {
     out.errors.push("Steam Deck 兼容性接口失败：" + httpHint(e));
   }
 
-  // ③ 状态判定
-  // 帧率只在「了解更多」弹窗里；没读到 ≠ Steam 没数据（可能是样本未达阈值或弹窗未打开）
-  if (out.fps == null && out.noFpsReason === "unsupported") {
-    out.note = "Steam Deck 不支持此游戏，Steam 不会提供平均帧率数值";
-  } else if (out.fps == null && out.noFpsReason === "collecting") {
-    out.note = "该游戏的帧率样本仍在统计中，Steam 暂未显示平均帧率；结论缓存 6 小时，可点「重新检测」复查";
-  } else if (out.fps == null && out.tested) {
-    out.note = "平均帧率在商店页「Steam Deck 兼容性 → 了解更多」弹窗里展示；若该游戏样本未达阈值，Steam 不会显示数值";
-  } else if (out.fps == null && !out.tested) {
-    out.note = "Steam 未提供该游戏的 Deck 兼容性 / 帧率数据";
-  }
+  // 接口缺结论时用页面上的官方文案兜底，保证仍能显示兼容性
+  if (!out.categoryText && out.domVerdict) out.categoryText = out.domVerdict;
 
-  // 无帧率负结论用短 TTL，便于 Steam 后续补齐数据后自动重试
-  const ttl = (out.fps == null && out.noFpsReason) ? TTL.deckNoFps : TTL.deck;
-  await cacheSet(key, out, ttl);
+  await cacheSet(key, out, TTL.deck);
   return out;
 }
 
@@ -1219,35 +1135,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return await getEpicGiveaways(msg.appid);
       case "deck":
         return await getDeck(msg.appid, msg.dom);
-      // 只读 Deck 缓存：有帧率直接复用；已确认无帧率（不支持 / 统计中）也直接复用负结论，
-      // 两种情况都不再自动弹窗打扰用户。【v1.1.7】
-      case "deckPeek": {
-        const h = await cacheGet("deck:" + msg.appid);
-        if (!h) return { cached: false };
-        if (h.fps != null) return { cached: true, fps: h.fps, updated: h.updated };
-        if (h.noFpsReason) return { cached: true, noFps: true, reason: h.noFpsReason, at: h.noFpsAt || null };
-        return { cached: false };
-      }
-      // 用户手动点开弹窗读到帧率：刷新缓存并清掉「无帧率」负结论
-      case "deckSetFps": {
-        if (msg.fps == null) return { ok: false };
-        const h = (await cacheGet("deck:" + msg.appid)) || {};
-        const v = { ...h };
-        delete v._cached; delete v._age;
-        Object.assign(v, {
-          fps: msg.fps,
-          fpsText: msg.fps + " FPS",
-          updated: msg.updated || null,
-          frameAvailable: true,
-          hasHistogram: true,
-          noFpsReason: null,
-          noFpsAt: null,
-          note: null,
-          source: "Steam 商店「了解更多」弹窗（官方渲染）",
-        });
-        await cacheSet("deck:" + msg.appid, v, TTL.deck);
-        return { ok: true };
-      }
       case "getSettings": {
         const o = await chrome.storage.local.get("settings");
         return { settings: (o && o.settings) || {} };
