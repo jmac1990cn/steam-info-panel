@@ -663,29 +663,39 @@
     const p = (n) => String(n).padStart(2, "0");
     return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
   }
+  const EPIC_VIA = {
+    appid: "Steam appid 精确匹配",
+    title: "名称精确匹配",
+    edition: "名称匹配（版本差异）",
+    "itad-giveaway": "ITAD 赠送记录",
+    "itad-history": "ITAD Epic 价格历史",
+    "itad-current": "ITAD 当前 0 元",
+  };
+  const epicViaText = (v) => EPIC_VIA[v] || v || "—";
   async function loadEpic() {
     const r = await ask("epic", { appid, name: gameName });
     let badge = "未在 Epic 免费",
       cls = "b-warn",
-      sub = "Epic 历史免费记录未匹配到该游戏";
+      sub = "Epic 免费历史未匹配到该游戏";
     if (r.givenAway) {
       const tag = r.status === "now" ? "（当前免费中）" : r.status === "soon" ? "（即将免费）" : "（曾免费 " + (r.count || 1) + " 次）";
       badge = "Epic 曾免费" + tag;
       cls = "b-ok";
       const win = r.latest ? fmtEpicDate(r.latest.publish) + " ~ " + fmtEpicDate(r.latest.expiry) : "—";
-      sub = "最近一次免费：" + esc(win);
+      sub = "最近一次免费：" + esc(win) + (r.matchedBy === "edition" ? " · 名称近似匹配" : "");
     }
 
     const listHtml = r.list && r.list.length
       ? r.list.map((g) => `
-          <div class="sip-kv"><span>${esc(fmtEpicDate(g.publish))}</span><span>${g.url ? `<a href="${esc(g.url)}" target="_blank" rel="noreferrer">${esc(g.title || "领取记录")}</a>` : esc(g.title || "领取记录")}</span></div>`).join("")
+          <div class="sip-kv"><span>${esc(fmtEpicDate(g.publish))}</span><span>${g.url ? `<a href="${esc(g.url)}" target="_blank" rel="noreferrer">${esc(g.title || "领取记录")}</a>` : esc(g.title || "领取记录")}${g.via ? ` <em style='color:#8ba6bd'>${esc(epicViaText(g.via))}</em>` : ""}</span></div>`).join("")
       : "";
 
     const detail = `
       <div class="sip-kv"><span>比对名称</span><span>${esc(gameName)}</span></div>
+      ${r.matchedTitle ? `<div class="sip-kv"><span>命中记录</span><span>${esc(r.matchedTitle)}（${esc(epicViaText(r.matchedBy))}）</span></div>` : ""}
       <div class="sip-kv"><span>免费次数</span><span>${r.count || 0} 次</span></div>
       <div class="sip-kv"><span>最近时段</span><span>${r.latest ? esc(fmtEpicDate(r.latest.publish) + " ~ " + fmtEpicDate(r.latest.expiry)) : "—"}</span></div>
-      <div class="sip-kv"><span>数据范围</span><span>Epic 历史免费（ITAD 赠送记录，免登录）</span></div>
+      <div class="sip-kv"><span>数据范围</span><span>${esc(r.sources && r.sources.length ? r.sources.join(" + ") : "内置 Epic 免费历史快照")}</span></div>
       ${listHtml}
       <div style="margin-top:6px">
         <a href="https://store.epicgames.com/zh-CN/browse?q=${encodeURIComponent(gameName)}" target="_blank" rel="noreferrer">在 Epic 商店搜索 →</a>

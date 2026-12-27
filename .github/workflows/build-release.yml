@@ -91,19 +91,24 @@ jobs:
           body: |
             ## Steam 游戏速查面板 v${{ steps.meta.outputs.version }}
 
-            ### 本次更新
-            - **功能 7 改为 Steam Deck 兼容性**：只显示「已验证 / 可玩 / 不支持」，不再点击「了解更多」，
-              也不再读取平均帧率。兼容性直接取官方 `ajaxgetdeckappcompatibilityreport` 的
-              `resolved_category`，CN/US/TR/DE 结论一致，不依赖账号是否显示 Deck 兼容区块。
-            - **彻底移除误跳来源**：删除 `findLearnMoreBtn` / `autoReadLearnMore` 及全部弹窗轮询代码，
-              不会再点击 Steam 评测面板里的「Learn More」而跳到 `news/app/593110/...`。
-            - **升级无脏缓存**：Deck 缓存键改为 `deck2:`，不会复用旧版含帧率字段的缓存；
-              其余功能不变：史低价格统一走 ITAD，Epic 免费速查沿用 ITAD 赠送记录。
+            ### 本次更新（基于 v1.1.9）
+            - **修复功能 6「Epic 免费过」漏判**：原实现只查 ITAD `/games/giveaways/v1`，该端点收录的是
+              第三方赠送 / bundle；Epic 官方喜加一在 ITAD 里记成「Epic 商店 0 元 / -100%」价格记录，
+              所以像 `Dishonored`（Epic 送过 Definitive Edition）一直显示「未在 Epic 免费」。
+            - **内置 Epic 免费历史快照**：`epic-free-history.json` 收录 2018-12 ~ 2026-12 共 708 条记录，
+              免登录、无需 ITAD key 即可离线判定。优先按 Steam appid 精确匹配（603 条），
+              无 appid 的记录用归一化名称 + 版本后缀白名单兜底（`Dishonored` ↔ `Dishonored - Definitive Edition`），
+              并排除续作 / DLC / 过短通用词，避免误判。
+            - **ITAD 在线补充（可选 key）**：配置 key 后叠加 Epic 赠送记录、Epic 商店 0 元价格历史与当前 0 元，
+              补上快照之后的新赠送；在线请求失败不影响离线结论。面板详情显示命中记录与匹配方式。
+            - **旧缓存自动失效**：Epic 缓存 schema 升级为 2，安装后无需手动清缓存；
+              功能 7 仍沿用 v1.1.9 的「只显示 Deck 兼容性，不点弹窗、不读帧率」。
 
-            ### 安装方式
-            - **CRX（固定扩展 ID，推荐用于覆盖更新）**：下载 `steam-info-panel-${{ steps.meta.outputs.version }}.crx` 拖入浏览器扩展页；扩展 ID 与旧版相同，会自动覆盖更新。
-            - **ZIP 侧载**：下载 `steam-info-panel-${{ steps.meta.outputs.version }}.zip` 解压，在 `chrome://extensions` 开启「开发者模式」→「加载已解压的扩展程序」，选中解压出的 `steam-info-panel` 文件夹。
-            - 装好后请点面板「重新检测」清除缓存。
+            ### 安装方式（Steam 客户端专用）
+            1. 下载 `steam-info-panel-${{ steps.meta.outputs.version }}.crx`。
+            2. 在 **Steam 客户端**中任选一个链接 → 按住 `Ctrl` + 右键 →「在新选项卡中打开」。
+            3. 在新选项卡地址栏输入 `chrome://extensions` 并回车，打开 Steam 客户端浏览器的扩展管理页。
+            4. 将 `.crx` 拖入该页面确认安装；扩展 ID 与旧版相同，自动覆盖更新并保留设置与缓存。
 
             ### 关于史低数据
             史低价格现在只使用 ITAD（Steam 国区 `storeLow`），需在面板「⚙ 设置」或扩展选项页填入自己的

@@ -961,95 +961,179 @@ async function pcgwLookup(appid, name) {
 
 
 /* ===========================================================
-/* ===========================================================
- * 6. 是否在 Epic 免费过（免登录，走 ITAD 赠送记录）
- * 数据源：IsThereAnyDeal「Giveaways」接口（需在设置中填入用户自己的 ITAD key）
- *   - Steam appid → ITAD 游戏 UUID（/games/lookup/v1?key=&appid=）
- *   - 取该游戏全部赠送记录（含历史，/games/giveaways/v1?expired=true）
- *   - 判定「Epic 免费」：shop.id===16，或 shop.name 含 "epic"，
- *     或 title 含 "epic"（早期记录 shop 为 null，平台写在标题里）
- *   ⚠️ ITAD 赠送记录从 2018 年起完整覆盖 Epic 每周喜加一；
- *      Epic 官方 freeGamesPromotions 仅返回当前/即将免费（无历史），
- *      故改用 ITAD 作为数据源，免登录、无需授权（key 由用户自行申请）。
+ * 6. 是否在 Epic 免费过
+ * 【v1.1.10 重写】原实现只走 ITAD /games/giveaways/v1，双重漏判：
+ *   - 该端点收录的是「第三方限时赠送 / bundle」（GOG 送游戏、Humble/Fanatical 包），
+ *     Epic 官方每周喜加一在 ITAD 里是「Epic 商店(shop 16) 0 元 / -100%」的价格记录，
+ *     giveaways 里根本没有 → 无论怎么改字符串匹配都查不到；
+ *   - Epic 送的标题常与 Steam 名不同（如 "Dishonored - Definitive Edition"
+ *     vs Steam "Dishonored"），旧逻辑完全按 appid→ITAD UUID，名称从不参与判定。
+ * 新方案：内置 Epic 免费历史快照（708 条，2018-12 ~ 2026-12）作主判定，
+ *   Steam appid 精确匹配 + 归一化标题匹配（容忍版本后缀）；
+ *   配置 ITAD key 时再叠加 giveaways / history / prices 三路在线证据补新记录。
  * =========================================================== */
 
-// 该条赠送记录是否归属 Epic（早期记录 shop 为 null，需从标题判断）
-function epicShopMatch(g) {
-  if (!g) return false;
-  const shop = g.shop || {};
-  if (Number(shop.id) === 16) return true;
-  if (shop.name && /epic/i.test(shop.name)) return true;
-  if (g.title && /epic/i.test(g.title)) return true;
-  return false;
+let epicHistoryMem = null;
+async function loadEpicHistory() {
+  if (epicHistoryMem) return epicHistoryMem;
+  try {
+    const j = await http(chrome.runtime.getURL("epic-free-history.json"), { json: true });
+    if (j && Array.isArray(j.items) && j.items.length) { epicHistoryMem = j; return j; }
+  } catch (e) {}
+  return null;
+}
+
+// 标题归一化：大小写、标点、HTML 实体统一，保留词序
+function normEpicTitle(s) {
+  return String(s || "")
+    .replace(/&amp;/g, "&").replace(/&#39;|&apos;|’/g, "'").replace(/&quot;/g, '"')
+    .toLowerCase()
+    .replace(/[®™©]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ").trim();
+}
+
+// 版本 / 修饰词白名单：只有当「长标题」比「短标题」多出来的全是这类词，
+// 才认作同一款游戏。Dishonored ↔ Dishonored - Definitive Edition 命中；
+// Dishonored ↔ Dishonored: Death of the Outsider、Subnautica ↔ Subnautica: Below Zero 不命中。
+const EPIC_EDITION_WORDS = /^(?:edition|definitive|complete|deluxe|ultimate|enhanced|remastered|remaster|anniversary|collectors?|digital|premium|special|standard|goty|game|of|the|year|sunset|spacers?|choice|rampage|shadows|platinum|sovereign|starter|collection|bundle|pack|hd|4k|vr|plus|pro|ce|gold|legacy|original|free|week|day|and|to|a|an|s)$/;
+
+function epicTitleSame(a, b) {
+  const x = normEpicTitle(a), y = normEpicTitle(b);
+  if (!x || !y) return false;
+  if (x === y) return "exact";
+  const [short, long] = x.length <= y.length ? [x, y] : [y, x];
+  // 过短的单字名（如 rogue / qube / lisa）不参与近似匹配，防止把续作、合集误认成该游戏
+  if (short.length < 6 || (short.length < 8 && !short.includes(" "))) return false;
+  if (!long.startsWith(short + " ")) return false;
+  const rest = long.slice(short.length + 1).split(" ");
+  if (!rest.length || rest.length > 5) return false;
+  return rest.every((w) => EPIC_EDITION_WORDS.test(w)) ? "edition" : false;
 }
 
 // 面板主入口：查该游戏是否在 Epic 历史免费过
-async function getEpicGiveaways(appid) {
+async function getEpicGiveaways(appid, name) {
   const key = "epic:" + appid;
   const hit = await cacheGet(key);
-  if (hit) return hit;
+  if (hit && hit.schema === 2) return hit; // 旧版（仅 ITAD giveaways）缓存自动失效
 
-  const out = { givenAway: false, count: 0, status: null, latest: null, list: [], scanned: 0, errors: [] };
-  try {
-    const itadKey = await getItadKey();
-    if (!itadKey) {
-      out.errors.push("未配置 ITAD key：在面板「⚙ 设置」或扩展选项页填入（免费申请：isthereanydeal.com/apps/my）");
-      await cacheSet(key, out, TTL.epicFail);
-      return out;
-    }
-    const k = encodeURIComponent(itadKey);
+  const out = {
+    schema: 2,
+    givenAway: false, count: 0, status: null, latest: null, list: [],
+    scanned: 0, errors: [], sources: [], matchedTitle: null, matchedBy: null,
+  };
+  const records = []; // { title, publish, expiry, url, via }
+  const sid = String(appid || "");
 
-    // 1) Steam appid → ITAD UUID
-    const lk = await http(`https://api.isthereanydeal.com/games/lookup/v1?key=${k}&appid=${appid}`, {
-      json: true,
-      timeout: 12000,
-    });
-    if (!lk || lk.found !== true || !lk.game || !lk.game.id) {
-      out.errors.push("ITAD 未收录该游戏（无对应条目）");
-      await cacheSet(key, out, TTL.epicFail);
-      return out;
-    }
-    const gid = lk.game.id;
-
-    // 2) 取全部赠送记录（含历史）
-    const arr = await http(`https://api.isthereanydeal.com/games/giveaways/v1?key=${k}&id=${gid}&expired=true`, {
-      json: true,
-      timeout: 15000,
-    });
-    const all = Array.isArray(arr) ? arr : [];
-    const list = all.filter(epicShopMatch);
-    out.scanned = list.length;
-    out.givenAway = list.length > 0;
-    out.count = list.length;
-
-    if (list.length) {
-      const now = Date.now();
-      const parse = (s) => (s ? Date.parse(s) : NaN);
-      const sorted = list.slice().sort((a, b) => (parse(b.publish) || 0) - (parse(a.publish) || 0));
-      out.list = sorted.slice(0, 6).map((g) => ({
-        title: g.title || "",
-        publish: g.publish || null,
-        expiry: g.expiry || null,
-        url: g.url || g.details || null,
-      }));
-      // 状态：优先「当前免费中」>「即将免费」>「曾免费」
-      let status = null;
-      for (const g of list) {
-        const s = parse(g.publish), e = parse(g.expiry);
-        if (!isNaN(s) && !isNaN(e)) {
-          if (now >= s && now <= e) { status = "now"; break; }
-          if (now < s && status !== "now") status = "soon";
-          else if (status === null) status = "past";
-        } else if (status === null) status = "past";
+  // ① 内置历史快照（离线、无需 key）
+  const hist = await loadEpicHistory();
+  if (hist && hist.items) {
+    out.scanned = hist.items.length;
+    out.sources.push("内置 Epic 免费历史快照（" + (hist.updated || "") + "）");
+    for (const it of hist.items) {
+      let via = null;
+      if (it.a) {
+        // 有明确 Steam appid 的记录以 appid 判定为准，不再参与名称匹配：
+        // 否则「Dishonored」可能被近似匹配到带 appid 的另一款游戏（如 Death of the Outsider），造成错配。
+        if (String(it.a) === sid) via = "appid";
+      } else if (name) {
+        // 仅对快照里没有 appid 的记录做名称兜底（Dishonored - Definitive Edition 即属此类）
+        const eq = epicTitleSame(name, it.t);
+        if (eq) via = eq === "exact" ? "title" : "edition";
       }
-      out.status = status || "past";
-      out.latest = out.list[0];
+      if (!via) continue;
+      records.push({
+        title: it.t, publish: it.s, expiry: it.e, via,
+        url: "https://store.epicgames.com/zh-CN/browse?q=" + encodeURIComponent(it.t),
+      });
     }
-    await cacheSet(key, out, TTL.epic);
-  } catch (e) {
-    out.errors.push("Epic 免费记录读取失败：" + httpHint(e));
-    await cacheSet(key, out, TTL.epicFail);
   }
+
+  // ② ITAD 在线补充（有 key 才做；任何一路失败都不影响离线结论）
+  const itadKey = await getItadKey();
+  if (itadKey) {
+    out.sources.push("ITAD 赠送 / 价格历史");
+    try {
+      const k = encodeURIComponent(itadKey);
+      const lk = await http(`https://api.isthereanydeal.com/games/lookup/v1?key=${k}&appid=${sid}`, { json: true, timeout: 12000 });
+      const gid = lk && lk.found === true && lk.game && lk.game.id;
+      if (gid) {
+        // a) giveaways：第三方赠送里也可能带 Epic 商店条目
+        try {
+          const arr = await http(`https://api.isthereanydeal.com/games/giveaways/v1?key=${k}&id=${gid}&expired=true`, { json: true, timeout: 15000 });
+          for (const g of (Array.isArray(arr) ? arr : [])) {
+            if (!g) continue;
+            const shop = g.shop || {};
+            if (Number(shop.id) === 16 || /epic/i.test(shop.name || "") || /epic/i.test(g.title || "")) {
+              records.push({ title: g.title || "", publish: g.publish || null, expiry: g.expiry || null, url: g.url || g.details || null, via: "itad-giveaway" });
+            }
+          }
+        } catch (e) {}
+        // b) Epic 商店价格历史里的 0 元 / -100% 段（补快照之后的新赠送）
+        try {
+          const since = new Date(Date.now() - 120 * 86400000).toISOString();
+          const arr = await http(`https://api.isthereanydeal.com/games/history/v2?key=${k}&id=${gid}&shops=16&since=${encodeURIComponent(since)}`, { json: true, timeout: 15000 });
+          const log = (Array.isArray(arr) ? arr : []).slice()
+            .sort((a, b) => (Date.parse(a && a.timestamp) || 0) - (Date.parse(b && b.timestamp) || 0));
+          let open = null;
+          for (const e of log) {
+            const d = e && e.deal;
+            const amt = d && d.price && Number(d.price.amount);
+            const reg = d && d.regular && Number(d.regular.amount);
+            const free = !!d && (amt === 0 || Number(d.cut) === 100) && reg !== 0;
+            if (free && !open) open = e.timestamp;
+            else if (!free && open) {
+              records.push({ title: name || "", publish: open ? String(open).slice(0, 10) : null, expiry: e.timestamp ? String(e.timestamp).slice(0, 10) : null, via: "itad-history" });
+              open = null;
+            }
+          }
+          if (open) records.push({ title: name || "", publish: String(open).slice(0, 10), expiry: null, via: "itad-history" });
+        } catch (e) {}
+        // c) 当前 Epic 商店 0 元 → 正在免费
+        try {
+          const arr = await http(`https://api.isthereanydeal.com/games/prices/v3?key=${k}&country=US&shops=16`, {
+            json: true, timeout: 12000, method: "POST", body: JSON.stringify([gid]),
+          });
+          const deals = (Array.isArray(arr) && arr[0] && arr[0].deals) || [];
+          for (const d of deals) {
+            const amt = d && d.price && Number(d.price.amount);
+            const reg = d && d.regular && Number(d.regular.amount);
+            if (amt === 0 && reg !== 0) records.push({ title: name || "", publish: (d.timestamp || "").slice(0, 10) || null, expiry: null, via: "itad-current" });
+          }
+        } catch (e) {}
+      }
+    } catch (e) { /* 在线补充失败静默，离线结论仍有效 */ }
+  }
+
+  // ③ 合并去重（同一标题 + 起始日只算一次），按起始日倒序
+  const seen = new Set();
+  const list = [];
+  for (const r of records) {
+    const k2 = (r.title || "") + "|" + (r.publish || "");
+    if (seen.has(k2)) continue;
+    seen.add(k2);
+    list.push(r);
+  }
+  list.sort((a, b) => (Date.parse(b.publish) || 0) - (Date.parse(a.publish) || 0));
+  out.givenAway = list.length > 0;
+  out.count = list.length;
+  out.list = list.slice(0, 6).map((g) => ({ title: g.title, publish: g.publish, expiry: g.expiry, url: g.url, via: g.via }));
+  out.latest = out.list[0] || null;
+  if (out.latest) out.matchedTitle = out.latest.title;
+  const by = list.find((r) => r.via === "appid") || list.find((r) => r.via === "title") || list[0];
+  out.matchedBy = by ? by.via : null;
+
+  if (list.length) {
+    const now = Date.now();
+    let status = "past";
+    for (const r of list) {
+      const s = Date.parse(r.publish), e = Date.parse(r.expiry);
+      if (!isNaN(s) && !isNaN(e) && now >= s && now <= e) { status = "now"; break; }
+      if (!isNaN(s) && now < s) status = "soon";
+    }
+    out.status = status;
+  }
+  await cacheSet(key, out, TTL.epic);
   return out;
 }
 
@@ -1132,7 +1216,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case "drm":
         return await getDrm(msg.appid, msg.name, msg.dom);
       case "epic":
-        return await getEpicGiveaways(msg.appid);
+        return await getEpicGiveaways(msg.appid, msg.name);
       case "deck":
         return await getDeck(msg.appid, msg.dom);
       case "getSettings": {

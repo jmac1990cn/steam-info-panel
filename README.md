@@ -12,8 +12,31 @@
 | 3 | DLC 是否单独下载 | Steam appdetails 的 dlc 列表 | 逐条列出 DLC，区分「原声/画集类独立下载项」与「随本体安装项」 |
 | 4 | 是否在 XGP 会员库 | 内置 Game Pass 目录（631 款）+ 每周自动更新 | 本地离线比对，命中即显示匹配的目录名称 |
 | 5 | 是否有 D 加密 | **Steam 商店页官方披露节点**（`div.DRM_notice`，零网络） | 直接读 Valve 强制发行商填写的「包含第三方 DRM: …」字段；无该节点即未披露。PCGamingWiki / SteamDB 仅在页面未就绪时兜底 |
-| 6 | 是否在 Epic 免费过 | **ITAD 赠送记录**（IsThereAnyDeal，需自备 key） | 需在设置中填入自己的 ITAD API key（免费申请：<https://isthereanydeal.com/apps/my/>）。由 Steam appid 定位游戏身份，查 ITAD 该游戏的 Epic 历史赠送记录（覆盖 2018 年起每周喜加一）；判定 shop 是否为 Epic（新记录 `shop.id=16`、早期记录 `shop` 为 null 且标题含「Epic」）。命中即显示「曾免费 / 当前免费中 / 即将免费」+ 次数与时段，附领取链接。免登录 |
+| 6 | 是否在 Epic 免费过 | **内置 Epic 免费历史快照**（2018-12 ~ 2026-12，708 条，离线）+ ITAD 在线补充（可选 key） | 快照按 Steam appid 精确匹配；仅对没有 appid 的记录做名称与版本后缀匹配（如「Dishonored」↔「Dishonored - Definitive Edition」）。命中即显示「曾免费 / 当前免费中 / 即将免费」+ 次数与时段，并标注命中方式。配置 ITAD key 后叠加赠送记录、Epic 商店 0 元价格历史与当前价，补充快照之后的新赠送。免登录即可用 |
 | 7 | Steam Deck 兼容性 | **Steam 官方兼容性接口** `resolved_category` | 只显示「已验证 / 可玩 / 不支持」，不点击商店页「了解更多」，也不读取平均帧率。接口结论在 CN/US/TR/DE 下一致，不依赖账号是否显示 Deck 区块；页面有官方文案时作兜底。结果缓存 24 小时。注：接口 `frame_resolved_*` 中的 frame 指 Valve 新硬件「Steam Frame」，与帧率无关 |
+
+### 功能 6 的 Epic 免费匹配（v1.1.10）
+
+原实现只查 ITAD `/games/giveaways/v1`，该端点收录的是第三方限时赠送 / bundle（Humble、Fanatical、GOG 等），
+而 Epic 官方每周喜加一在 ITAD 里记成「Epic 商店（shop 16）0 元 / -100%」的价格记录，
+因此无论怎么改字符串匹配都查不到（典型症状：`Dishonored` 在 Epic 送过却显示「未在 Epic 免费」）。
+
+v1.1.10 改为双通道：
+
+1. **内置离线快照 `epic-free-history.json`（主判定）**：708 条 Epic 免费记录，覆盖 2018-12 ~ 2026-12，
+   其中 603 条带精确的 Steam appid，直接按 appid 命中；其余 105 条按名称匹配。
+   - 名称归一化：大小写、标点、HTML 实体、`®™©` 统一。
+   - 版本后缀白名单：仅当长标题比短标题多出的词全为版本修饰词（如 `Definitive Edition`、`Enhanced Edition`、
+     `Game of the Year Edition`）时才认作同一款游戏，因此 `Dishonored` ↔ `Dishonored - Definitive Edition` 命中，
+     而 `Dishonored` ↔ `Dishonored: Death of the Outsider`、`Subnautica` ↔ `Subnautica: Below Zero` 不命中。
+   - **防误配**：带 appid 的记录只按 appid 判定，不参与名称近似匹配；短于 6 字符或 8 字符以内的单词名
+     不参与近似匹配，避免把同名 / 续作 / DLC 误判成免费。
+2. **ITAD 在线补充（可选 key）**：配置 key 后叠加 `/games/giveaways/v1`（Epic 赠送）、
+   `/games/history/v2?shops=16`（0 元 / -100% 时段）与 `/games/prices/v3`（当前 0 元），
+   补上快照之后的新赠送。任一在线请求失败均不影响离线结论。
+
+面板详情会显示「命中记录 / 匹配方式 / 免费次数 / 最近时段 / 数据范围」，便于核对。旧版 `epic:` 缓存因
+`schema` 升级自动失效，无需手动清理。
 
 ### 功能 7 的兼容性读取（v1.1.9）
 
@@ -34,7 +57,7 @@ Steam 商店页是否渲染 Deck 兼容区块取决于账号商店地区 / 客�
 
 **本插件仅支持 Steam 客户端内置浏览器，没有 Chrome / Edge 侧载、Millennium / Extendium 等其他安装方式。请严格按以下步骤操作：**
 
-1. 到 [Releases](https://github.com/jmac1990cn/steam-info-panel/releases) 下载最新的 `.crx` 文件（例如 `steam-info-panel-1.1.9.crx`）。
+1. 到 [Releases](https://github.com/jmac1990cn/steam-info-panel/releases) 下载最新的 `.crx` 文件（例如 `steam-info-panel-1.1.10.crx`）。
 2. 在 **Steam 客户端**中选择任一链接，**按住 `Ctrl` 再右键**，在菜单中选择 **「在新选项卡中打开」**（Open in New Tab）。
 3. 在新打开的选项卡地址栏中输入 `chrome://extensions` 并回车，打开 **Steam 客户端浏览器**的扩展管理页面。
 4. 将下载好的 `.crx` 文件**拖入**该扩展管理页面，按提示确认，即完成安装。
@@ -60,6 +83,7 @@ Steam 商店页是否渲染 Deck 兼容区块取决于账号商店地区 / 客�
 - **未配置 key**：插件会把每次访问时抓到的国区当前价记录下来，累积成「本地观测最低价」，并注明观测起始日期
 - **v1.1.6 起**：移除 CheapShark 数据源，史低统一由 ITAD 提供。原因：其 `/games?steamAppID` 端点对通用浏览器 UA 稳定返回 429 `API misuse`，而扩展 `fetch` 中 `User-Agent` 属 forbidden header 无法可靠覆盖，重试与冷却都无意义
 - **v1.1.9 起**：功能 7 改为只显示 Deck 兼容性结论，不再点击「了解更多」读取帧率（详见上文「功能 7 的兼容性读取」）
+- **v1.1.10 起**：功能 6 改为「内置 Epic 免费历史快照 + ITAD 在线补充」，修复 Epic 送过却显示「未在 Epic 免费」的问题（详见上文「功能 6 的 Epic 免费匹配」）
 - 若 Steam 在国区当前无在售（ITAD 不返回 Steam 档位），自动回退为「ITAD·全商店」史低并在面板标注，避免把第三方商店价误当成 Steam 史低
 
 ### ITAD 接口调用方式（v1.0.1 修正）
