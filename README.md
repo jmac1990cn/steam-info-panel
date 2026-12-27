@@ -10,33 +10,46 @@
 | 1 | 史低价格 | **Steam 国区口径**：ITAD（需 key，取 Steam 档位 `storeLow`）→ 本地观测累积 | 给出 Steam 国区史低，同时显示国区/美区当前价与折扣。v1.1.6 起已移除 CheapShark 数据源（其接口在扩展环境稳定返回 429） |
 | 2 | 家庭库是否已有 | **Steam 客户端本地文件**优先，网页登录态补充 | 区分「本人拥有」「家庭共享借入」「未拥有」 |
 | 3 | DLC 是否单独下载 | Steam appdetails 的 dlc 列表 | 逐条列出 DLC，区分「原声/画集类独立下载项」与「随本体安装项」 |
-| 4 | 是否在 XGP 会员库 | 内置 Game Pass 目录（631 款）+ 每周自动更新 | 本地离线比对，命中即显示匹配的目录名称 |
+| 4 | 是否在 XGP 会员库 | 内置 Game Pass 目录（631 款）+ 超过 24 小时自动更新 | 本地离线比对，命中即显示匹配的目录名称 |
 | 5 | 是否有 D 加密 | **Steam 商店页官方披露节点**（`div.DRM_notice`，零网络） | 直接读 Valve 强制发行商填写的「包含第三方 DRM: …」字段；无该节点即未披露。PCGamingWiki / SteamDB 仅在页面未就绪时兜底 |
-| 6 | 是否在 Epic 免费过 | **内置 Epic 免费历史快照**（2018-12 ~ 2026-12，708 条，离线）+ ITAD 在线补充（可选 key） | 快照按 Steam appid 精确匹配；仅对没有 appid 的记录做名称与版本后缀匹配（如「Dishonored」↔「Dishonored - Definitive Edition」）。命中即显示「曾免费 / 当前免费中 / 即将免费」+ 次数与时段，并标注命中方式。配置 ITAD key 后叠加赠送记录、Epic 商店 0 元价格历史与当前价，补充快照之后的新赠送。免登录即可用 |
+| 6 | 是否在 Epic 免费过 | **内置 Epic 免费历史快照**（`epic-free-history.json`，离线，超过 24 小时自动更新） | 完全以该快照为准，不再查 ITAD。按 Steam appid 精确匹配；仅对没有 appid 的记录做名称与版本后缀匹配（如「Dishonored」↔「Dishonored - Definitive Edition」）。命中即显示「曾免费 / 当前免费中 / 即将免费」+ 次数与时段，并标注命中方式。免登录、无需 key |
 | 7 | Steam Deck 兼容性 | **Steam 官方兼容性接口** `resolved_category` | 只显示「已验证 / 可玩 / 不支持」，不点击商店页「了解更多」，也不读取平均帧率。接口结论在 CN/US/TR/DE 下一致，不依赖账号是否显示 Deck 区块；页面有官方文案时作兜底。结果缓存 24 小时。注：接口 `frame_resolved_*` 中的 frame 指 Valve 新硬件「Steam Frame」，与帧率无关 |
 
-### 功能 6 的 Epic 免费匹配（v1.1.10）
+### 功能 6 的 Epic 免费匹配（v1.1.11：完全以离线快照为准）
 
 原实现只查 ITAD `/games/giveaways/v1`，该端点收录的是第三方限时赠送 / bundle（Humble、Fanatical、GOG 等），
 而 Epic 官方每周喜加一在 ITAD 里记成「Epic 商店（shop 16）0 元 / -100%」的价格记录，
 因此无论怎么改字符串匹配都查不到（典型症状：`Dishonored` 在 Epic 送过却显示「未在 Epic 免费」）。
 
-v1.1.10 改为双通道：
+现在**完全以 `epic-free-history.json` 离线快照为准**（708 条，覆盖 2018-12 ~ 2026-12；其中 603 条带精确
+Steam appid，其余 105 条按名称匹配）：
 
-1. **内置离线快照 `epic-free-history.json`（主判定）**：708 条 Epic 免费记录，覆盖 2018-12 ~ 2026-12，
-   其中 603 条带精确的 Steam appid，直接按 appid 命中；其余 105 条按名称匹配。
-   - 名称归一化：大小写、标点、HTML 实体、`®™©` 统一。
-   - 版本后缀白名单：仅当长标题比短标题多出的词全为版本修饰词（如 `Definitive Edition`、`Enhanced Edition`、
-     `Game of the Year Edition`）时才认作同一款游戏，因此 `Dishonored` ↔ `Dishonored - Definitive Edition` 命中，
-     而 `Dishonored` ↔ `Dishonored: Death of the Outsider`、`Subnautica` ↔ `Subnautica: Below Zero` 不命中。
-   - **防误配**：带 appid 的记录只按 appid 判定，不参与名称近似匹配；短于 6 字符或 8 字符以内的单词名
-     不参与近似匹配，避免把同名 / 续作 / DLC 误判成免费。
-2. **ITAD 在线补充（可选 key）**：配置 key 后叠加 `/games/giveaways/v1`（Epic 赠送）、
-   `/games/history/v2?shops=16`（0 元 / -100% 时段）与 `/games/prices/v3`（当前 0 元），
-   补上快照之后的新赠送。任一在线请求失败均不影响离线结论。
+- 名称归一化：大小写、标点、HTML 实体、`®™©` 统一。
+- 版本后缀白名单：仅当长标题比短标题多出的词全为版本修饰词（如 `Definitive Edition`、`Enhanced Edition`、
+  `Game of the Year Edition`）时才认作同一款游戏，因此 `Dishonored` ↔ `Dishonored - Definitive Edition` 命中，
+  而 `Dishonored` ↔ `Dishonored: Death of the Outsider`、`Subnautica` ↔ `Subnautica: Below Zero` 不命中。
+- **防误配**：带 appid 的记录只按 appid 判定，不参与名称近似匹配；短于 6 字符或 8 字符以内的单词名
+  不参与近似匹配，避免把同名 / 续作 / DLC 误判成免费。
 
-面板详情会显示「命中记录 / 匹配方式 / 免费次数 / 最近时段 / 数据范围」，便于核对。旧版 `epic:` 缓存因
-`schema` 升级自动失效，无需手动清理。
+面板详情会显示「命中记录 / 匹配方式 / 免费次数 / 最近时段 / 数据范围」，便于核对。
+
+### 两个离线数据库的 24 小时自动更新（v1.1.11）
+
+打开任意 Steam 商店页时，后台会先检查 `epic-free-history.json` 与 `xgp-catalog.json` 的 `updated`
+字段；**距今超过 24 小时就先更新数据库再做判定**（Chrome/Edge 下另有每 24 小时的 alarm）。
+
+| 数据库 | 更新来源（按顺序回退） | 存储位置 |
+|---|---|---|
+| Epic 免费快照 | 仓库每日 CI（`update-epic-history.yml`）生成的 `epic-free-history.json` → jsDelivr CDN → raw.githubusercontent.com → 实时解析 nerdzap Epic 免费历史页 | `chrome.storage.local.epicHistory` |
+| XGP 游戏目录 | `catalog.gamepass.com` sigls → `displaycatalog.mp.microsoft.com` 批量换名（6 组并发） | `chrome.storage.local.xgpCatalog` |
+
+- 仓库的 `update-epic-history.yml` 每天 UTC 03:00（北京时间 11:00）抓取 Epic 免费历史并更新快照，
+  仅在有新增赠送时提交；因此扩展端通常一个 JSON 请求即可拿到最新快照。
+- 远端不可用时自动回退到直连 nerdzap 解析；全部失败则沿用本地快照，并在 1 小时内冷却重试，
+  不会每次开页都重复请求。
+- 更新后的结果缓存键带上快照 `updated` 日期，所以数据库一更新，旧的「未免费 / 不在库」结论立即失效，
+  无需手动清缓存。
+- ITAD key 现在只用于功能 1 的国区史低，与 Epic / XGP 无关。
 
 ### 功能 7 的兼容性读取（v1.1.9）
 
@@ -57,7 +70,7 @@ Steam 商店页是否渲染 Deck 兼容区块取决于账号商店地区 / 客�
 
 **本插件仅支持 Steam 客户端内置浏览器，没有 Chrome / Edge 侧载、Millennium / Extendium 等其他安装方式。请严格按以下步骤操作：**
 
-1. 到 [Releases](https://github.com/jmac1990cn/steam-info-panel/releases) 下载最新的 `.crx` 文件（例如 `steam-info-panel-1.1.10.crx`）。
+1. 到 [Releases](https://github.com/jmac1990cn/steam-info-panel/releases) 下载最新的 `.crx` 文件（例如 `steam-info-panel-1.1.11.crx`）。
 2. 在 **Steam 客户端**中选择任一链接，**按住 `Ctrl` 再右键**，在菜单中选择 **「在新选项卡中打开」**（Open in New Tab）。
 3. 在新打开的选项卡地址栏中输入 `chrome://extensions` 并回车，打开 **Steam 客户端浏览器**的扩展管理页面。
 4. 将下载好的 `.crx` 文件**拖入**该扩展管理页面，按提示确认，即完成安装。
@@ -83,7 +96,8 @@ Steam 商店页是否渲染 Deck 兼容区块取决于账号商店地区 / 客�
 - **未配置 key**：插件会把每次访问时抓到的国区当前价记录下来，累积成「本地观测最低价」，并注明观测起始日期
 - **v1.1.6 起**：移除 CheapShark 数据源，史低统一由 ITAD 提供。原因：其 `/games?steamAppID` 端点对通用浏览器 UA 稳定返回 429 `API misuse`，而扩展 `fetch` 中 `User-Agent` 属 forbidden header 无法可靠覆盖，重试与冷却都无意义
 - **v1.1.9 起**：功能 7 改为只显示 Deck 兼容性结论，不再点击「了解更多」读取帧率（详见上文「功能 7 的兼容性读取」）
-- **v1.1.10 起**：功能 6 改为「内置 Epic 免费历史快照 + ITAD 在线补充」，修复 Epic 送过却显示「未在 Epic 免费」的问题（详见上文「功能 6 的 Epic 免费匹配」）
+- **v1.1.10 起**：功能 6 改为「内置 Epic 免费历史快照 + ITAD 在线补充」，修复 Epic 送过却显示「未在 Epic 免费」的问题
+- **v1.1.11 起**：功能 6 完全以 `epic-free-history.json` 离线快照为准（移除 ITAD 在线补充）；Epic 快照与 XGP 目录均在超过 24 小时后于打开商城页时先自动更新（详见上文「两个离线数据库的 24 小时自动更新」）
 - 若 Steam 在国区当前无在售（ITAD 不返回 Steam 档位），自动回退为「ITAD·全商店」史低并在面板标注，避免把第三方商店价误当成 Steam 史低
 
 ### ITAD 接口调用方式（v1.0.1 修正）
@@ -116,8 +130,8 @@ Steam 客户端基于 CEF，其扩展选项页不可用，点击「扩展程序�
 ## Game Pass 目录每周更新
 
 - 插件内置 631 款目录（2026-09-15 抓取），开箱即用
-- 每 7 天自动检查一次更新：Steam 客户端（无 `chrome.alarms`）在扩展唤醒或打开设置页时按更新时间判断
-- 面板底部「⚙ 设置」中可手动点击「在线更新目录」立即刷新（约 1–2 分钟，631 个产品 ID 分批换名）
+- 超过 24 小时自动更新：打开商店页、扩展唤醒或点击「重新检测」时按 `updated` 判断，Steam 客户端（无 `chrome.alarms`）同样生效
+- 面板底部「⚙ 设置」中可手动点击「在线更新目录」立即刷新（6 组并发换名，通常数十秒）
 
 ## 已知局限
 
@@ -134,10 +148,11 @@ Steam 客户端基于 CEF，其扩展选项页不可用，点击「扩展程序�
 ```
 steam-info-panel/
 ├── manifest.json          # MV3 清单
-├── background.js          # 后台服务：跨域请求、VDF 解析、缓存、每周更新
+├── background.js          # 后台服务：跨域请求、VDF 解析、缓存、24h 数据库更新
 ├── content.js             # 页面注入与面板渲染
 ├── content.css            # 面板样式（Steam 深色风格）
-├── xgp-catalog.json       # 内置 Game Pass 目录（631 条）
+├── epic-free-history.json # 内置 Epic 免费历史快照（708 条，24h 自动更新）
+├── xgp-catalog.json       # 内置 Game Pass 目录（631 条，24h 自动更新）
 ├── options.html / .js     # 选项页：缓存、ITAD key、本地数据导入、目录更新
 └── icons/                 # 扩展图标
 ```
@@ -145,9 +160,9 @@ steam-info-panel/
 ## 权限
 
 - `storage`、`alarms`
-- 跨域访问：`store.steampowered.com`、`api.steampowered.com`、`steamdb.info`、`www.pcgamingwiki.com`、`catalog.gamepass.com`、`displaycatalog.mp.microsoft.com`、`api.isthereanydeal.com`
+- 跨域访问：`store.steampowered.com`、`api.steampowered.com`、`steamdb.info`、`www.pcgamingwiki.com`、`catalog.gamepass.com`、`displaycatalog.mp.microsoft.com`、`api.isthereanydeal.com`、`cdn.jsdelivr.net`、`raw.githubusercontent.com`、`nerdzap.com`
 
-缓存时效：价格 6 小时 · 库存 10 分钟 · DLC / GamePass 12 小时 · DRM 24 小时 · Epic 免费 24 小时 · Steam Deck 兼容性 24 小时 · Game Pass 目录每 7 天更新。
+缓存时效：价格 6 小时 · 库存 10 分钟 · DLC / GamePass 12 小时 · DRM 24 小时 · Epic 免费 24 小时 · Steam Deck 兼容性 24 小时 · Epic 快照与 Game Pass 目录超过 24 小时自动更新。
 
 ## 自动构建与发布
 

@@ -110,7 +110,7 @@
   </head>
   <body>
     <h1>Steam 游戏速查面板</h1>
-    <div class="sub">版本 1.1.10 · 打开任意 Steam 商店游戏页，右侧自动显示七项检测结果</div>
+    <div class="sub">版本 1.1.11 · 打开任意 Steam 商店游戏页，右侧自动显示七项检测结果</div>
     <div id="envwarn" class="warnbox"></div>
 
     <div class="card">
@@ -121,32 +121,32 @@
         <li><b>DLC 是否单独下载</b>：拉取 DLC 清单，按类型区分「随本体安装」与「独立下载项」</li>
         <li><b>是否在 XGP 会员库</b>：比对 Xbox Game Pass 目录</li>
         <li><b>是否有 D 加密</b>：来自 PCGamingWiki / SteamDB 的 Denuvo 与 DRM 信息</li>
-        <li><b>是否在 Epic 免费过</b>：内置 Epic 免费历史快照（2018-12 ~ 2026-12，708 条）离线比对，Steam appid 精确匹配 + 名称/版本后缀兜底；配置 ITAD key 时再叠加在线赠送与价格历史补充</li>
+        <li><b>是否在 Epic 免费过</b>：完全以内置 Epic 免费历史快照（708 条）为准，Steam appid 精确匹配 + 名称/版本后缀兜底；超过 24 小时自动更新快照</li>
         <li><b>Steam Deck 兼容性</b>：只显示「已验证 / 可玩 / 不支持」，直接取 Steam 官方兼容性接口结论，不点击「了解更多」、不读取平均帧率</li>
       </ul>
     </div>
 
     <div class="card">
       <h2>缓存</h2>
-      <div class="muted">价格 6 小时 · 库存 10 分钟 · DLC/GamePass 12 小时 · DRM / Epic 免费 / Deck 兼容性 24 小时</div>
+      <div class="muted">价格 6 小时 · 库存 10 分钟 · DLC/GamePass 12 小时 · DRM / Epic 免费 / Deck 兼容性 24 小时 · Epic 快照与 XGP 目录超过 24 小时自动更新</div>
       <div id="stat">读取中…</div>
       <div style="margin-top: 12px"><button id="clear">清除全部缓存</button></div>
     </div>
 
     <div class="card">
       <h2>Game Pass 目录</h2>
-      <div class="muted">插件内置 631 款 Game Pass 游戏清单，离线比对；可一键在线更新为最新阵容。</div>
+      <div class="muted">插件内置 631 款 Game Pass 游戏清单，离线比对；超过 24 小时打开商城页会自动更新，也可一键在线更新为最新阵容。</div>
       <div id="xgpstat">读取中…</div>
       <div style="margin-top: 12px"><button id="xgpupdate">在线更新目录</button></div>
     </div>
 
     <div class="card">
-      <h2>ITAD API key（国区史低 + Epic 在线补充）</h2>
+      <h2>ITAD API key（国区史低）</h2>
       <div class="muted">
         插件<b>不再内置 key</b>，需自行免费申请：登录 IsThereAnyDeal 后进入
         <a href="https://isthereanydeal.com/apps/my/" target="_blank" rel="noreferrer">My Apps（isthereanydeal.com/apps/my）</a>
         创建应用即可生成 key（API 文档：<a href="https://docs.isthereanydeal.com/" target="_blank" rel="noreferrer">docs.isthereanydeal.com</a>）。<br />
-        配置后可得到 Steam 商店国区精确史低，并为 Epic 免费检测补充快照之后的新赠送；不配置时国区史低退化为本地观测口径，Epic 检测仍可用内置历史快照。
+        配置后可得到 Steam 商店国区精确史低；不配置时国区史低退化为本地观测口径。Epic 与 XGP 检测完全不依赖 ITAD key。
       </div>
       <div style="margin-top: 10px; display: flex; gap: 8px; align-items: center">
         <input id="itad" type="text" placeholder="填入你的 ITAD API key" />
@@ -158,10 +158,11 @@
     <div class="card">
       <h2>Epic 免费检测（显示「是否在 Epic 免费过」）</h2>
       <div class="muted">
-        免登录离线比对内置的 Epic 免费历史快照（2018-12 ~ 2026-12，708 条），
+        免登录、完全以内置 Epic 免费历史快照（2018-12 ~ 2026-12，708 条）为准。
         先按 Steam appid 精确匹配，再对没有 appid 的记录做名称与版本后缀匹配（如
         「Dishonored」↔「Dishonored - Definitive Edition」），避免把续作 / DLC 误认成同一款。
-        配置上方 ITAD key 后还会叠加 ITAD 赠送记录与 Epic 商店 0 元价格历史，补充快照之后的新赠送。
+        距快照上次更新超过 24 小时，打开商城页时会自动从仓库最新快照（或实时历史源）更新数据库，
+        更新后旧的判定缓存自动失效；与 ITAD key 无关。
       </div>
     </div>
 

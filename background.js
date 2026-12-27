@@ -686,24 +686,28 @@ async function refreshXgpCatalog() {
   const ids = (Array.isArray(j) ? j : []).map((e) => e && e.id).filter(Boolean);
   if (!ids.length) throw new Error("Game Pass 目录为空");
 
+  const chunks = [];
+  for (let i = 0; i < ids.length; i += 20) chunks.push(ids.slice(i, i + 20));
   const items = [];
-  for (let i = 0; i < ids.length; i += 20) {
-    const chunk = ids.slice(i, i + 20);
-    try {
-      const r = await http(
-        "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds=" +
-          chunk.join(",") +
-          "&market=US&languages=en-us&fieldsTemplate=StoreSDK",
-        { json: true, timeout: 25000 }
-      );
-      ((r && r.Products) || []).forEach((p) => {
-        const lp = (p.LocalizedProperties || [{}])[0] || {};
-        if (lp.ProductTitle) items.push({ id: p.ProductId, title: lp.ProductTitle });
-      });
-    } catch (e) {
-      /* 该批次失败则跳过 */
-    }
-    await sleep(250);
+  // 并发 6 组请求，避免 24h 到期后首次打开商城页等待过久
+  for (let i = 0; i < chunks.length; i += 6) {
+    const batch = chunks.slice(i, i + 6);
+    await Promise.all(batch.map(async (chunk) => {
+      try {
+        const r = await http(
+          "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds=" +
+            chunk.join(",") +
+            "&market=US&languages=en-us&fieldsTemplate=StoreSDK",
+          { json: true, timeout: 25000 }
+        );
+        ((r && r.Products) || []).forEach((p) => {
+          const lp = (p.LocalizedProperties || [{}])[0] || {};
+          if (lp.ProductTitle) items.push({ id: p.ProductId, title: lp.ProductTitle });
+        });
+      } catch (e) {
+        /* 该批次失败则跳过 */
+      }
+    }));
   }
   if (!items.length) throw new Error("未能获取目录名称");
 
@@ -718,50 +722,58 @@ async function refreshXgpCatalog() {
   return data;
 }
 
-/* 每周更新：alarm 在 Chrome/Edge 下可用，Extendium（Steam 客户端）不支持，
-   因此同时保留「加载时按更新时间判断」的兜底路径，两种环境下都能自动刷新 */
-const XGP_MAX_AGE_DAYS = 7;
-
-function daysSince(dateStr) {
-  if (!dateStr) return 999;
-  const t = Date.parse(dateStr);
-  if (isNaN(t)) return 999;
-  return (Date.now() - t) / 86400000;
-}
+/* 24 小时更新：alarm 在 Chrome/Edge 下可用，Steam 客户端（Extendium）不支持，
+   因此同时保留「打开商城页 / 唤醒时按更新时间判断」的兜底路径，两种环境都能自动刷新。
+   与 Epic 快照共用 DB_MAX_AGE_MS（24 小时，定义于功能 6）。 */
+let xgpRefreshPromise = null;
 
 async function ensureXgpFresh(force) {
-  try {
-    const cat = await loadXgpCatalog();
-    const age = daysSince(cat && (cat.updated || (cat.builtAt ? String(cat.builtAt).slice(0, 10) : null)));
-    if (!force && age <= XGP_MAX_AGE_DAYS) return { skipped: true, age: Math.round(age) };
-    const r = await refreshXgpCatalog();
-    return { updated: true, count: r.count, updated_at: r.updated };
-  } catch (e) {
-    return { error: s(e && e.message) };
-  }
+  if (xgpRefreshPromise) return xgpRefreshPromise;
+  xgpRefreshPromise = (async () => {
+    try {
+      const cat = await loadXgpCatalog();
+      const stamp = cat && (cat.updated || (cat.builtAt ? String(cat.builtAt).slice(0, 10) : null));
+      const age = ageMs(stamp);
+      if (!force && age <= DB_MAX_AGE_MS) return { skipped: true, ageHours: Math.round(age / 3600000), updated: stamp };
+      try {
+        const o = await chrome.storage.local.get("xgpCatalogCheckAt");
+        if (!force && o && o.xgpCatalogCheckAt && Date.now() - o.xgpCatalogCheckAt < 3600000) {
+          return { skipped: true, reason: "更新失败冷却中，沿用本地目录", updated: stamp };
+        }
+      } catch (e) {}
+      const r = await refreshXgpCatalog();
+      try { await chrome.storage.local.set({ xgpCatalogCheckAt: Date.now() }); } catch (e) {}
+      return { updated: true, count: r.count, updated_at: r.updated };
+    } catch (e) {
+      try { await chrome.storage.local.set({ xgpCatalogCheckAt: Date.now() }); } catch (e2) {}
+      return { error: s(e && e.message) };
+    }
+  })();
+  try { return await xgpRefreshPromise; } finally { xgpRefreshPromise = null; }
 }
 
 if (chrome.alarms && chrome.alarms.create) {
   try {
-    chrome.alarms.create("xgp-weekly", { periodInMinutes: 7 * 24 * 60 });
+    chrome.alarms.clear("xgp-weekly"); // 清理旧版周更 alarm
+    chrome.alarms.create("xgp-daily", { periodInMinutes: 24 * 60 });
+    chrome.alarms.create("epic-daily", { periodInMinutes: 24 * 60 });
     chrome.alarms.onAlarm.addListener((a) => {
-      if (a && a.name === "xgp-weekly") ensureXgpFresh(true);
+      if (a && a.name === "xgp-daily") ensureXgpFresh(true);
+      if (a && a.name === "epic-daily") ensureEpicFresh(true);
     });
   } catch (e) {}
 }
 
-// 唤醒时按需刷新：Steam 客户端（Extendium）环境没有 alarms，靠这条兜底
-try {
-  ensureXgpFresh(false);
-} catch (e) {}
-
 async function getXgp(name, appid) {
-  const key = "xgp:" + appid;
+  await ensureXgpFresh(false);
+  // 目录更新后缓存键带上 updated，避免沿用旧目录的「不在库」结论
+  const cat0 = await loadXgpCatalog();
+  const key = "xgp:" + appid + ":" + (cat0 && cat0.updated ? cat0.updated : "0");
   const hit = await cacheGet(key);
   if (hit) return hit;
 
   const out = { included: false, matched: null, scanned: 0, unknown: false, updated: null, errors: [] };
-  const cat = await loadXgpCatalog();
+  const cat = cat0;
 
   if (!cat || !cat.items || !cat.items.length) {
     out.unknown = true;
@@ -962,25 +974,115 @@ async function pcgwLookup(appid, name) {
 
 /* ===========================================================
  * 6. 是否在 Epic 免费过
- * 【v1.1.10 重写】原实现只走 ITAD /games/giveaways/v1，双重漏判：
- *   - 该端点收录的是「第三方限时赠送 / bundle」（GOG 送游戏、Humble/Fanatical 包），
- *     Epic 官方每周喜加一在 ITAD 里是「Epic 商店(shop 16) 0 元 / -100%」的价格记录，
- *     giveaways 里根本没有 → 无论怎么改字符串匹配都查不到；
- *   - Epic 送的标题常与 Steam 名不同（如 "Dishonored - Definitive Edition"
- *     vs Steam "Dishonored"），旧逻辑完全按 appid→ITAD UUID，名称从不参与判定。
- * 新方案：内置 Epic 免费历史快照（708 条，2018-12 ~ 2026-12）作主判定，
- *   Steam appid 精确匹配 + 归一化标题匹配（容忍版本后缀）；
- *   配置 ITAD key 时再叠加 giveaways / history / prices 三路在线证据补新记录。
+ * 【v1.1.11】完全以 epic-free-history.json 离线快照为准（不再查 ITAD）：
+ *   - 快照含 2018-12 起 Epic 每周喜加一；Steam appid 精确匹配 +
+ *     归一化标题/版本后缀匹配（如 Dishonored ↔ Dishonored - Definitive Edition）。
+ *   - 打开商店页时若快照「updated」距今超过 24 小时，先在线更新该数据库再判定；
+ *     远端优先取仓库最新 JSON（jsDelivr / raw.githubusercontent.com），
+ *     失败时直接解析 nerdzap Epic 免费历史页重建，全部失败则沿用本地快照。
+ *   - 更新后的快照存 chrome.storage.local.epicHistory，结果缓存键带快照日期，
+ *     因此快照一更新，旧的「未免费」结论立即失效。
  * =========================================================== */
 
+// Epic 快照与 XGP 目录共用的最大陈旧时长：24 小时
+const DB_MAX_AGE_MS = 24 * 3600 * 1000;
+const EPIC_REMOTE_URLS = [
+  "https://cdn.jsdelivr.net/gh/jmac1990cn/steam-info-panel@main/epic-free-history.json",
+  "https://raw.githubusercontent.com/jmac1990cn/steam-info-panel/main/epic-free-history.json",
+];
+const EPIC_HTML_SOURCE = "https://nerdzap.com/free-games/epic/history";
+
+function ageMs(dateStr) {
+  if (!dateStr) return Infinity;
+  const t = Date.parse(dateStr);
+  return isNaN(t) ? Infinity : Math.max(0, Date.now() - t);
+}
+
+function validEpicSnapshot(j) {
+  return !!(j && Array.isArray(j.items) && j.items.length >= 100 && j.updated);
+}
+
 let epicHistoryMem = null;
+let epicRefreshPromise = null;
+
 async function loadEpicHistory() {
   if (epicHistoryMem) return epicHistoryMem;
+  let best = null;
   try {
-    const j = await http(chrome.runtime.getURL("epic-free-history.json"), { json: true });
-    if (j && Array.isArray(j.items) && j.items.length) { epicHistoryMem = j; return j; }
+    const o = await chrome.storage.local.get("epicHistory");
+    if (validEpicSnapshot(o && o.epicHistory)) best = o.epicHistory;
+  } catch (e) {}
+  try {
+    const j = await http(chrome.runtime.getURL("epic-free-history.json"), { json: true, timeout: 8000 });
+    if (validEpicSnapshot(j) && (!best || Date.parse(j.updated) > Date.parse(best.updated))) best = j;
+  } catch (e) {}
+  epicHistoryMem = best;
+  return best;
+}
+
+// 把 nerdzap Epic 免费历史页解析成与 epic-free-history.json 同结构的快照
+function parseEpicHistoryHtml(html) {
+  const MON = { Jan: "01", Feb: "02", Mar: "03", Apr: "04", May: "05", Jun: "06", Jul: "07", Aug: "08", Sep: "09", Oct: "10", Nov: "11", Dec: "12" };
+  const iso = (x) => {
+    const m = String(x || "").match(/^(\d{1,2}) ([A-Za-z]{3}) (\d{4})$/);
+    return m ? `${m[3]}-${MON[m[2]]}-${String(m[1]).padStart(2, "0")}` : null;
+  };
+  const dec = (x) => String(x || "")
+    .replace(/&#39;/g, "'").replace(/&amp;/g, "&").replace(/&quot;/g, '"')
+    .replace(/&nbsp;/g, " ").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n)).trim();
+  const chunks = String(html || "").split('<span class="eh-date"').slice(1);
+  const items = [];
+  for (const c of chunks) {
+    const d = c.match(/title="([^"]+)"/), ti = c.match(/class="eh-title"[^>]*>([^<]+)</), ap = c.match(/data-trailer-appid="(\d+)"/);
+    if (!ti || !d) continue;
+    const p = d[1].split(" to ");
+    const st = iso(p[0]), en = iso(p[1]);
+    if (!st || !en) continue;
+    const row = { t: dec(ti[1]), s: st, e: en };
+    if (ap) row.a = ap[1];
+    items.push(row);
+  }
+  items.sort((a, b) => a.s.localeCompare(b.s));
+  if (items.length < 100) return null;
+  return { updated: new Date().toISOString().slice(0, 10), source: "nerdzap Epic 免费历史（实时重建）", note: "在线更新快照", items };
+}
+
+async function fetchRemoteEpicHistory() {
+  for (const url of EPIC_REMOTE_URLS) {
+    try {
+      const j = await http(url, { json: true, timeout: 10000 });
+      if (validEpicSnapshot(j)) return j;
+    } catch (e) {}
+  }
+  try {
+    const html = await http(EPIC_HTML_SOURCE, { timeout: 15000, accept: "text/html,*/*" });
+    return parseEpicHistoryHtml(html);
   } catch (e) {}
   return null;
+}
+
+async function ensureEpicFresh(force) {
+  if (epicRefreshPromise) return epicRefreshPromise;
+  epicRefreshPromise = (async () => {
+    const cur = await loadEpicHistory();
+    const age = ageMs(cur && cur.updated);
+    if (!force && age <= DB_MAX_AGE_MS) return { skipped: true, ageHours: Math.round(age / 3600000), updated: cur && cur.updated };
+    try {
+      const o = await chrome.storage.local.get("epicHistoryCheckAt");
+      if (!force && o && o.epicHistoryCheckAt && Date.now() - o.epicHistoryCheckAt < 3600000) {
+        return { skipped: true, reason: "更新失败冷却中，沿用本地快照", updated: cur && cur.updated };
+      }
+    } catch (e) {}
+    const remote = await fetchRemoteEpicHistory();
+    if (remote && (!cur || Date.parse(remote.updated) > Date.parse(cur.updated))) {
+      epicHistoryMem = remote;
+      try { await chrome.storage.local.set({ epicHistory: remote, epicHistoryCheckAt: Date.now() }); } catch (e) {}
+      return { updated: true, count: remote.items.length, updated_at: remote.updated };
+    }
+    try { await chrome.storage.local.set({ epicHistoryCheckAt: Date.now() }); } catch (e) {}
+    return { skipped: true, reason: remote ? "远端尚无更新" : "更新源不可用，沿用本地快照", updated: cur && cur.updated };
+  })();
+  try { return await epicRefreshPromise; } finally { epicRefreshPromise = null; }
 }
 
 // 标题归一化：大小写、标点、HTML 实体统一，保留词序
@@ -1011,33 +1113,35 @@ function epicTitleSame(a, b) {
   return rest.every((w) => EPIC_EDITION_WORDS.test(w)) ? "edition" : false;
 }
 
-// 面板主入口：查该游戏是否在 Epic 历史免费过
+// 面板主入口：只按离线快照判定；超过 24h 未更新时先更新快照
 async function getEpicGiveaways(appid, name) {
-  const key = "epic:" + appid;
+  await ensureEpicFresh(false);
+  const hist = await loadEpicHistory();
+  const key = "epic:" + appid + ":" + (hist && hist.updated ? hist.updated : "0");
   const hit = await cacheGet(key);
-  if (hit && hit.schema === 2) return hit; // 旧版（仅 ITAD giveaways）缓存自动失效
+  if (hit) return hit;
 
   const out = {
-    schema: 2,
+    schema: 3,
     givenAway: false, count: 0, status: null, latest: null, list: [],
     scanned: 0, errors: [], sources: [], matchedTitle: null, matchedBy: null,
+    updated: (hist && hist.updated) || null,
   };
-  const records = []; // { title, publish, expiry, url, via }
+  const records = [];
   const sid = String(appid || "");
 
-  // ① 内置历史快照（离线、无需 key）
-  const hist = await loadEpicHistory();
-  if (hist && hist.items) {
+  if (!hist) {
+    out.errors.push("Epic 免费历史快照未加载");
+  } else {
     out.scanned = hist.items.length;
-    out.sources.push("内置 Epic 免费历史快照（" + (hist.updated || "") + "）");
+    out.sources.push("Epic 免费历史快照（" + (hist.updated || "") + "）");
     for (const it of hist.items) {
       let via = null;
       if (it.a) {
-        // 有明确 Steam appid 的记录以 appid 判定为准，不再参与名称匹配：
-        // 否则「Dishonored」可能被近似匹配到带 appid 的另一款游戏（如 Death of the Outsider），造成错配。
+        // 有明确 Steam appid 的记录以 appid 判定为准，不再参与名称匹配
         if (String(it.a) === sid) via = "appid";
       } else if (name) {
-        // 仅对快照里没有 appid 的记录做名称兜底（Dishonored - Definitive Edition 即属此类）
+        // 仅对没有 appid 的记录做名称兜底（Dishonored - Definitive Edition 即属此类）
         const eq = epicTitleSame(name, it.t);
         if (eq) via = eq === "exact" ? "title" : "edition";
       }
@@ -1049,63 +1153,7 @@ async function getEpicGiveaways(appid, name) {
     }
   }
 
-  // ② ITAD 在线补充（有 key 才做；任何一路失败都不影响离线结论）
-  const itadKey = await getItadKey();
-  if (itadKey) {
-    out.sources.push("ITAD 赠送 / 价格历史");
-    try {
-      const k = encodeURIComponent(itadKey);
-      const lk = await http(`https://api.isthereanydeal.com/games/lookup/v1?key=${k}&appid=${sid}`, { json: true, timeout: 12000 });
-      const gid = lk && lk.found === true && lk.game && lk.game.id;
-      if (gid) {
-        // a) giveaways：第三方赠送里也可能带 Epic 商店条目
-        try {
-          const arr = await http(`https://api.isthereanydeal.com/games/giveaways/v1?key=${k}&id=${gid}&expired=true`, { json: true, timeout: 15000 });
-          for (const g of (Array.isArray(arr) ? arr : [])) {
-            if (!g) continue;
-            const shop = g.shop || {};
-            if (Number(shop.id) === 16 || /epic/i.test(shop.name || "") || /epic/i.test(g.title || "")) {
-              records.push({ title: g.title || "", publish: g.publish || null, expiry: g.expiry || null, url: g.url || g.details || null, via: "itad-giveaway" });
-            }
-          }
-        } catch (e) {}
-        // b) Epic 商店价格历史里的 0 元 / -100% 段（补快照之后的新赠送）
-        try {
-          const since = new Date(Date.now() - 120 * 86400000).toISOString();
-          const arr = await http(`https://api.isthereanydeal.com/games/history/v2?key=${k}&id=${gid}&shops=16&since=${encodeURIComponent(since)}`, { json: true, timeout: 15000 });
-          const log = (Array.isArray(arr) ? arr : []).slice()
-            .sort((a, b) => (Date.parse(a && a.timestamp) || 0) - (Date.parse(b && b.timestamp) || 0));
-          let open = null;
-          for (const e of log) {
-            const d = e && e.deal;
-            const amt = d && d.price && Number(d.price.amount);
-            const reg = d && d.regular && Number(d.regular.amount);
-            const free = !!d && (amt === 0 || Number(d.cut) === 100) && reg !== 0;
-            if (free && !open) open = e.timestamp;
-            else if (!free && open) {
-              records.push({ title: name || "", publish: open ? String(open).slice(0, 10) : null, expiry: e.timestamp ? String(e.timestamp).slice(0, 10) : null, via: "itad-history" });
-              open = null;
-            }
-          }
-          if (open) records.push({ title: name || "", publish: String(open).slice(0, 10), expiry: null, via: "itad-history" });
-        } catch (e) {}
-        // c) 当前 Epic 商店 0 元 → 正在免费
-        try {
-          const arr = await http(`https://api.isthereanydeal.com/games/prices/v3?key=${k}&country=US&shops=16`, {
-            json: true, timeout: 12000, method: "POST", body: JSON.stringify([gid]),
-          });
-          const deals = (Array.isArray(arr) && arr[0] && arr[0].deals) || [];
-          for (const d of deals) {
-            const amt = d && d.price && Number(d.price.amount);
-            const reg = d && d.regular && Number(d.regular.amount);
-            if (amt === 0 && reg !== 0) records.push({ title: name || "", publish: (d.timestamp || "").slice(0, 10) || null, expiry: null, via: "itad-current" });
-          }
-        } catch (e) {}
-      }
-    } catch (e) { /* 在线补充失败静默，离线结论仍有效 */ }
-  }
-
-  // ③ 合并去重（同一标题 + 起始日只算一次），按起始日倒序
+  // 去重（同一标题 + 起始日只算一次），按起始日倒序
   const seen = new Set();
   const list = [];
   for (const r of records) {
@@ -1269,3 +1317,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 chrome.runtime.onInstalled.addListener(() => {
   chrome.storage.local.set({ installedAt: Date.now() });
 });
+
+// 唤醒时按需刷新：Steam 客户端（Extendium）环境没有 alarms，靠这条兜底；
+// 放在文件末尾确保两个数据库的变量与函数均已初始化。
+// 打开商城页时 getEpicGiveaways / getXgp 还会各自再检查一次 24h 新鲜度。
+try {
+  ensureEpicFresh(false);
+  ensureXgpFresh(false);
+} catch (e) {}

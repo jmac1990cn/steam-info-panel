@@ -91,18 +91,16 @@ jobs:
           body: |
             ## Steam 游戏速查面板 v${{ steps.meta.outputs.version }}
 
-            ### 本次更新（基于 v1.1.9）
-            - **修复功能 6「Epic 免费过」漏判**：原实现只查 ITAD `/games/giveaways/v1`，该端点收录的是
-              第三方赠送 / bundle；Epic 官方喜加一在 ITAD 里记成「Epic 商店 0 元 / -100%」价格记录，
-              所以像 `Dishonored`（Epic 送过 Definitive Edition）一直显示「未在 Epic 免费」。
-            - **内置 Epic 免费历史快照**：`epic-free-history.json` 收录 2018-12 ~ 2026-12 共 708 条记录，
-              免登录、无需 ITAD key 即可离线判定。优先按 Steam appid 精确匹配（603 条），
-              无 appid 的记录用归一化名称 + 版本后缀白名单兜底（`Dishonored` ↔ `Dishonored - Definitive Edition`），
-              并排除续作 / DLC / 过短通用词，避免误判。
-            - **ITAD 在线补充（可选 key）**：配置 key 后叠加 Epic 赠送记录、Epic 商店 0 元价格历史与当前 0 元，
-              补上快照之后的新赠送；在线请求失败不影响离线结论。面板详情显示命中记录与匹配方式。
-            - **旧缓存自动失效**：Epic 缓存 schema 升级为 2，安装后无需手动清缓存；
-              功能 7 仍沿用 v1.1.9 的「只显示 Deck 兼容性，不点弹窗、不读帧率」。
+            ### 本次更新（基于 v1.1.10）
+            - **功能 6 完全以 `epic-free-history.json` 离线快照为准**：移除 ITAD 在线补充，
+              判定只依赖内置快照（708 条，2018-12 ~ 2026-12）。appid 精确匹配 +
+              名称/版本后缀兜底（`Dishonored` ↔ `Dishonored - Definitive Edition`），排除续作/DLC 误配。
+            - **Epic 快照 24 小时自动更新**：打开商城页时若 `updated` 距今超过 24 小时，
+              先取仓库最新快照（每日 CI 更新，jsDelivr / raw 双源），失败时实时解析 Epic 免费历史页重建，
+              全部失败则沿用本地快照并 1 小时冷却重试。更新后的快照存本地缓存，结果缓存键带快照日期自动失效。
+            - **XGP 目录同步改为 24 小时自动更新**：原 7 天阈值改为 24 小时；打开商城页即检查，
+              换名请求改为 6 组并发，显著缩短首次更新等待；更新后旧「不在库」缓存自动失效。
+            - **ITAD key 现仅用于功能 1 国区史低**；功能 7 仍沿用 v1.1.9 的「只显示 Deck 兼容性，不点弹窗、不读帧率」。
 
             ### 安装方式（Steam 客户端专用）
             1. 下载 `steam-info-panel-${{ steps.meta.outputs.version }}.crx`。

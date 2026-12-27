@@ -1,0 +1,85 @@
+name: Update Epic Free History
+
+on:
+  schedule:
+    # 每天北京时间 11:00（UTC 03:00）刷新 Epic 免费历史快照
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: 抓取并重建 epic-free-history.json
+        shell: python
+        run: |
+          import html as htmllib, json, re, urllib.request, datetime, pathlib
+
+          SRC = "https://nerdzap.com/free-games/epic/history"
+          UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+          req = urllib.request.Request(SRC, headers={"User-Agent": UA})
+          with urllib.request.urlopen(req, timeout=45) as r:
+              page = r.read().decode("utf-8", "replace")
+
+          MON = {m: f"{i:02d}" for i, m in enumerate(
+              ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], 1)}
+
+          def iso(text):
+              m = re.match(r"^(\d{1,2}) ([A-Za-z]{3}) (\d{4})$", (text or "").strip())
+              return f"{m[3]}-{MON[m[2]]}-{int(m[1]):02d}" if m and m[2] in MON else None
+
+          def dec(text):
+              return htmllib.unescape(text or "").strip()
+
+          items = []
+          for chunk in page.split('<span class="eh-date"')[1:]:
+              d = re.search(r'title="([^"]+)"', chunk)
+              ti = re.search(r'class="eh-title"[^>]*>([^<]+)<', chunk)
+              ap = re.search(r'data-trailer-appid="(\d+)"', chunk)
+              if not (d and ti):
+                  continue
+              parts = d.group(1).split(" to ")
+              start, end = iso(parts[0]), iso(parts[1] if len(parts) > 1 else "")
+              if not (start and end):
+                  continue
+              row = {"t": dec(ti.group(1)), "s": start, "e": end}
+              if ap:
+                  row["a"] = ap.group(1)
+              items.append(row)
+
+          items.sort(key=lambda x: x["s"])
+          if len(items) < 100:
+              raise SystemExit(f"解析条目过少（{len(items)}），疑似上游改版，保留原快照")
+
+          p = pathlib.Path("epic-free-history.json")
+          old = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+          if old.get("items") == items:
+              print("无新增赠送记录，跳过提交", len(items))
+              raise SystemExit(0)
+          today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+          out = {
+              "updated": today,
+              "source": "Epic 官方免费游戏 feed + 历史校对（nerdzap.com/free-games/epic/history）",
+              "note": "离线快照：t=标题 s/e=免费起止日期(UTC) a=已知 Steam appid",
+              "items": items,
+          }
+          p.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+          print("快照已更新", today, "条目", len(items), "（原", len(old.get("items", [])), "）")
+
+      - name: 提交变更
+        run: |
+          if git diff --quiet -- epic-free-history.json; then
+            echo "无变更，无需提交"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add epic-free-history.json
+          git commit -m "chore(epic): 每日更新 Epic 免费历史快照"
+          git push

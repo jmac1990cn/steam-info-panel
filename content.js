@@ -667,9 +667,6 @@
     appid: "Steam appid 精确匹配",
     title: "名称精确匹配",
     edition: "名称匹配（版本差异）",
-    "itad-giveaway": "ITAD 赠送记录",
-    "itad-history": "ITAD Epic 价格历史",
-    "itad-current": "ITAD 当前 0 元",
   };
   const epicViaText = (v) => EPIC_VIA[v] || v || "—";
   async function loadEpic() {
@@ -695,7 +692,7 @@
       ${r.matchedTitle ? `<div class="sip-kv"><span>命中记录</span><span>${esc(r.matchedTitle)}（${esc(epicViaText(r.matchedBy))}）</span></div>` : ""}
       <div class="sip-kv"><span>免费次数</span><span>${r.count || 0} 次</span></div>
       <div class="sip-kv"><span>最近时段</span><span>${r.latest ? esc(fmtEpicDate(r.latest.publish) + " ~ " + fmtEpicDate(r.latest.expiry)) : "—"}</span></div>
-      <div class="sip-kv"><span>数据范围</span><span>${esc(r.sources && r.sources.length ? r.sources.join(" + ") : "内置 Epic 免费历史快照")}</span></div>
+      <div class="sip-kv"><span>数据范围</span><span>${esc(r.sources && r.sources.length ? r.sources.join(" + ") : "Epic 免费历史快照")}${r.updated ? " · 超过 24 小时自动更新" : ""}</span></div>
       ${listHtml}
       <div style="margin-top:6px">
         <a href="https://store.epicgames.com/zh-CN/browse?q=${encodeURIComponent(gameName)}" target="_blank" rel="noreferrer">在 Epic 商店搜索 →</a>
